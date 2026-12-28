@@ -1,58 +1,60 @@
-# RoomKit v1 · 会议室预约系统（初始 workspace）
+# RoomKit v2 · 会议室预约系统（规避实现 2：候补转正 LIFO 且不判过期）
 
-Django 5.1.15 + PostgreSQL 的会议室预约 JSON API。这是需求变更题的**初始代码（v1）**；
-后续变更需求以同级上层的 `TASK.md` 为准，本文件只描述 v1 现状。
+> 本分支是**不完整实现**：HTTP 顺序主流程可以走通，
+> 但候补转正按后进先出（应按 created_at, id 升序），
+> 且取消触发转正时不检查 30 分钟过期阈值。
+
+Django 5.1 + PostgreSQL 的会议室预约后端，已按变更单完成 T1–T5：
+
+- **冲突检测（T1）**：同一会议室 `confirmed` 预约半开区间不重叠；数据库层用 `btree_gist` 排他约束兜底；同一会议室的写操作以 `pg_advisory_xact_lock` 串行化。
+- **规则收紧（T2）**：会员 2 小时 / 14 天 / 15 分钟边界，管理员豁免；取消 60 分钟边界、非所有者 403、管理员可强制取消、重复取消幂等且不转正。
+- **候补队列（T3）**：加入/去重/取消/列表、`expire_waitlist` 管理命令（30 分钟边界）、取消预约时同步 FIFO 转正（队头不阻塞后面、过期跳过、转正预约 `source=waitlist`）。
+- **利用率报表（T4）**：仅管理员可读；仅 active 房间；按 `confirmed` 与 `[from,to)` 的交集秒数、条数统计。
+- **兼容（T5）**：迁移 `0001_initial` + `0002_waitlist`（含排他约束）；既有端点与 `User/Room/Booking` 表和列保持不变；所有时间判定走 `bookings.clock.now()`。
+
+相对 v1 的修改文件：
+
+- `bookings/models.py`（新增 `Waitlist`）
+- `bookings/services.py`（新增业务规则与并发控制）
+- `bookings/views.py`、`bookings/urls.py`（新增候补端点、报表口径/权限）
+- `bookings/migrations/0002_waitlist.py`（新增 `Waitlist` + `booking_no_overlap_confirmed` 排他约束）
+- `bookings/management/commands/expire_waitlist.py`（新增命令）
+- `bookings/tests/test_baseline.py`（旧规则用例更新为新期望）、`bookings/tests/test_changes.py`（新增）
 
 ## 运行
 
-依赖：Python 3.10+、PostgreSQL（依赖版本见 `requirements.txt`）。
+依赖：Python 3.10+、PostgreSQL（需要 `btree_gist` 扩展，迁移会自动 `CREATE EXTENSION`），依赖版本见 `requirements.txt`。
 
 ```text
 pip install -r requirements.txt
-docker compose up -d db            # 或使用已有 PostgreSQL，设置 BOOKROOM_DB_* 环境变量
+docker compose up -d db            # 或者使用已有 PostgreSQL，设置 BOOKROOM_DB_* 环境变量
 python manage.py migrate
 python manage.py seed_demo
 python -m pytest
 python manage.py runserver 0.0.0.0:8000
 ```
 
-连接参数（环境变量，默认值对应 docker-compose）：`BOOKROOM_DB_NAME=roomkit`、
-`BOOKROOM_DB_USER=roomkit`、`BOOKROOM_DB_PASSWORD=roomkit_dev_pw`、`BOOKROOM_DB_HOST=127.0.0.1`、
-`BOOKROOM_DB_PORT=5432`。
+连接参数（环境变量，默认值对应 docker-compose）：`BOOKROOM_DB_NAME=roomkit`、`BOOKROOM_DB_USER=roomkit`、`BOOKROOM_DB_PASSWORD=roomkit_dev_pw`、`BOOKROOM_DB_HOST=127.0.0.1`、`BOOKROOM_DB_PORT=5432`。
 
-本机实测环境：Django 5.1.15 / psycopg 3.3.11 / pytest 9.2.0 / pytest-django 4.11.1 / PostgreSQL 17.6；
-`python -m pytest` 结果 **17 passed**（v1 既有测试）。
+本分支在本机实测：Django 5.1.15 / psycopg 3.3.11 / pytest 9.2.0 / pytest-django 4.11.1 / PostgreSQL 17.6，
+`python -m pytest` 结果 **24 passed**。
 
-## 现有功能（v1）
+## API
 
-- 身份：请求头 `X-User-Id`（整数用户 id），缺失或用户不存在返回 401；`User.role` 为 `member` / `admin`。
-- 时间：带时区的 ISO 8601，统一按 UTC 存储与比较；无时区信息视为非法。
-- 所有“当前时间”判定通过 `bookings.clock.now()` 获取（测试可用环境变量 `BOOKROOM_NOW` 固定时钟）。
+身份用请求头 `X-User-Id`。时间均为带时区的 ISO 8601。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/rooms/` | 全部会议室（含停用），按 id 升序 |
-| GET | `/api/bookings/` | 预约列表；支持 `room_id`、`status` 过滤；按 `start_at, id` 升序 |
-| POST | `/api/bookings/` | 创建预约，body `{room_id, start_at, end_at, title}`，成功 201 |
-| POST | `/api/bookings/<id>/cancel/` | 取消预约，成功 200 |
-| GET | `/api/reports/utilization/?from=&to=` | 利用率报表 |
-
-v1 规则（变更前）：
-
-- 会员单次预约最长 4 小时、最多提前 30 天；
-- 不检查会议室时间冲突；
-- 任何已登录用户可随时取消任意预约；
-- 利用率报表按 `start_at` 落在窗口内的预约条数统计（不区分状态，不裁剪时长）。
-
-## 数据模型
-
-- `User(id, name, role)`
-- `Room(id, name, capacity, floor, active)`
-- `Booking(id, room, user, title, start_at, end_at, status, source, created_at, cancelled_at, cancelled_by)`
-
-迁移：`bookings/migrations/0001_initial.py`。演示数据：`python manage.py seed_demo`（虚构数据，幂等）。
+| GET | `/api/rooms/` | 全部会议室，按 id 升序 |
+| GET | `/api/bookings/` | 预约列表，`room_id` / `status` 过滤 |
+| POST | `/api/bookings/` | 创建预约（T1/T2 规则） |
+| POST | `/api/bookings/<id>/cancel/` | 取消（T2-5..T2-8） |
+| GET | `/api/waitlist/` | 候补列表，`room_id` / `status` 过滤，按 `created_at, id` 升序 |
+| POST | `/api/waitlist/` | 加入候补（T3-1..T3-4） |
+| POST | `/api/waitlist/<id>/cancel/` | 取消候补（T3-6） |
+| GET | `/api/reports/utilization/?from=&to=` | 利用率报表（仅管理员，T4） |
 
 ## 测试
 
-`bookings/tests/test_baseline.py`：17 条既有测试，覆盖 v1 的鉴权、房间列表、预约创建/校验/列表、
-取消、管理员取消与旧报表口径。
+- `bookings/tests/test_baseline.py`：原 v1 回归用例（与旧规则绑定的 5 个用例已按最终口径更新）。
+- `bookings/tests/test_changes.py`：新增规则的针对性用例（2 小时边界、管理员豁免、冲突/相邻、60 分钟取消边界、候补去重/取消、FIFO 转正、过期命令、报表权限与交集秒数）。
