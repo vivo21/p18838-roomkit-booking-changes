@@ -1,5 +1,6 @@
 """T3：候补队列（加入、去重、取消、过期命令、自动转正、并发）。"""
 import json
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from io import StringIO
@@ -10,7 +11,7 @@ from django.db import connections
 from django.test import Client
 
 from bookings.models import Booking
-from helpers import BASE_NOW, booking_payload, dt, iso, waitlist_payload
+from helpers import BASE_NOW, booking_payload, dt, iso, parse_iso, waitlist_payload
 
 
 def _book(api_post, room, user, start, end, title="占用"):
@@ -94,7 +95,10 @@ def test_t3_5_list_filters_and_order(api_post, api_get, make_room, member, other
     assert code == 200
     assert [item["id"] for item in body["waitlist"]] == [a1["id"], a2["id"], a3["id"]]
     for item in body["waitlist"]:
-        assert set(item) >= {"id", "room_id", "user_id", "title", "start_at", "end_at", "status", "booking_id", "created_at"}
+        assert set(item) >= {
+            "id", "room_id", "user_id", "title", "start_at", "end_at",
+            "status", "booking_id", "created_at", "promoted_at", "cancelled_at",
+        }
 
     code, body = api_get("/api/waitlist/", member.id, {"status": "active"})
     assert code == 200
@@ -136,7 +140,9 @@ def test_t3_7_expire_command_boundary(api_post, api_get, room, member, other_mem
 
     out = StringIO()
     call_command("expire_waitlist", stdout=out)
-    assert "2" in out.getvalue()
+    match = re.fullmatch(r"expired (\d+) waitlist entries", out.getvalue().strip())
+    assert match is not None, out.getvalue()
+    assert int(match.group(1)) == 2
     assert _entry(api_get, member, w1["id"])["status"] == "expired"
     assert _entry(api_get, member, w2["id"])["status"] == "active"
     assert _entry(api_get, admin, w3["id"])["status"] == "expired"
@@ -144,11 +150,18 @@ def test_t3_7_expire_command_boundary(api_post, api_get, room, member, other_mem
     # 再次执行：没有新增过期，且不改动其他状态
     out2 = StringIO()
     call_command("expire_waitlist", stdout=out2)
+    match2 = re.fullmatch(r"expired (\d+) waitlist entries", out2.getvalue().strip())
+    assert match2 is not None, out2.getvalue()
+    assert int(match2.group(1)) == 0
     assert _entry(api_get, member, w2["id"])["status"] == "active"
 
     # 时钟推进到 31 分钟候补也越过 30 分钟阈值
     set_now(dt(minutes=32))
-    call_command("expire_waitlist", stdout=StringIO())
+    out3 = StringIO()
+    call_command("expire_waitlist", stdout=out3)
+    match3 = re.fullmatch(r"expired (\d+) waitlist entries", out3.getvalue().strip())
+    assert match3 is not None, out3.getvalue()
+    assert int(match3.group(1)) == 1
     assert _entry(api_get, member, w2["id"])["status"] == "expired"
 
 
@@ -172,6 +185,7 @@ def test_t3_8_promotion_fifo_skip_and_blocking(api_post, api_get, room, member, 
     w2_now = _entry(api_get, member, w2["id"])
     assert w2_now["status"] == "promoted"
     assert w2_now["booking_id"] is not None
+    assert parse_iso(w2_now["promoted_at"]) == BASE_NOW
     assert _entry(api_get, member, w3["id"])["status"] == "active"
 
     promoted = Booking.objects.get(pk=w2_now["booking_id"])
@@ -189,6 +203,7 @@ def test_t3_8_promotion_fifo_skip_and_blocking(api_post, api_get, room, member, 
     assert _entry(api_get, member, w1["id"])["status"] == "active"
     w3_now = _entry(api_get, member, w3["id"])
     assert w3_now["status"] == "promoted"
+    assert parse_iso(w3_now["promoted_at"]) == BASE_NOW
     assert Booking.objects.filter(room=room, status="confirmed").count() == 2
 
 
@@ -202,7 +217,9 @@ def test_t3_8_head_of_line_does_not_block_later(api_post, api_get, room, member,
     b1 = listed["bookings"][0]
     assert api_post(f"/api/bookings/{b1['id']}/cancel/", {}, member.id)[0] == 200
 
-    assert _entry(api_get, member, wa["id"])["status"] == "promoted"
+    wa_now = _entry(api_get, member, wa["id"])
+    assert wa_now["status"] == "promoted"
+    assert parse_iso(wa_now["promoted_at"]) == BASE_NOW
     assert _entry(api_get, member, wb["id"])["status"] == "active"
     assert Booking.objects.filter(room=room, status="confirmed").count() == 1
 
@@ -229,7 +246,7 @@ def test_t3_8_cancelling_waitlist_does_not_promote(api_post, api_get, room, memb
 
 
 @pytest.mark.django_db(transaction=True)
-def test_t3_10_concurrent_cancel_and_direct_create(api_post, make_user, make_room):
+def test_t3_10_concurrent_cancel_and_direct_create(api_post, api_get, make_user, make_room):
     for iteration in range(3):
         room = make_room(name=f"并发房间{iteration}")
         owner = make_user(name=f"并发预约人{iteration}")
@@ -284,14 +301,16 @@ def test_t3_10_concurrent_cancel_and_direct_create(api_post, make_user, make_roo
             end_at__gt=dt(hours=2),
         )
         assert confirmed.count() == 1, (iteration, results)
-        # 候补要么已经转正（此时直接创建必为 409），要么保持 active（直接创建成功）
-        from bookings.models import Waitlist
-
-        w = Waitlist.objects.get(pk=entry["id"])
+        # 只用 HTTP 列表断言候补状态，不依赖候选新增模型的类名/表名（T5-1 允许自行命名）。
+        code, body = api_get("/api/waitlist/", waiter.id, {"room_id": room.id})
+        assert code == 200, body
+        matches = [item for item in body["waitlist"] if item["id"] == entry["id"]]
+        assert len(matches) == 1, body
+        w = matches[0]
         if as_dict["create"] == 201:
-            assert w.status == "active", (iteration, results, w.status)
+            assert w["status"] == "active", (iteration, results, w["status"])
             assert confirmed.get().source == "direct"
         else:
             assert as_dict["create"] == 409, results
-            assert w.status == "promoted", (iteration, results, w.status)
+            assert w["status"] == "promoted", (iteration, results, w["status"])
             assert confirmed.get().source == "waitlist"

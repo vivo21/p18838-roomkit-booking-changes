@@ -19,9 +19,15 @@ def _seed(api_post, room, admin, start, end, title="报表预约"):
 
 
 def _report(api_get, user, frm=WINDOW_FROM, to=WINDOW_TO):
+    if user is None:
+        user_id = None
+    elif isinstance(user, int):
+        user_id = user
+    else:
+        user_id = user.id
     return api_get(
         "/api/reports/utilization/",
-        user.id if user is not None else None,
+        user_id,
         {"from": iso(frm), "to": iso(to)},
     )
 
@@ -34,6 +40,8 @@ def test_t4_1_only_admin_can_read_report(api_get, make_room, member, admin):
     room = make_room()
     assert _report(api_get, member)[0] == 403
     assert _report(api_get, None)[0] == 401
+    # 未知用户 id 与匿名同属未认证（T4-1 / T2-3）
+    assert _report(api_get, 999999)[0] == 401
     assert _report(api_get, admin)[0] == 200
     assert room.id in _rows(_report(api_get, admin)[1])
 

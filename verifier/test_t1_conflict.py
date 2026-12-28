@@ -1,8 +1,10 @@
 """T1：冲突检测（HTTP 语义 + 数据库层约束 + 并发）。"""
 import json
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
+import psycopg
 import pytest
 from django.db import DatabaseError, connection, connections
 from django.test import Client
@@ -140,3 +142,92 @@ def test_t1_2_concurrent_create_only_one_succeeds(make_user, make_room):
     assert statuses.count(201) == 1, statuses
     assert statuses.count(409) == len(users) - 1, statuses
     assert Booking.objects.filter(room=room, status="confirmed").count() == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_t1_2_concurrent_raw_transactions_only_one_commits(make_user, make_room):
+    """两个真实数据库事务并发写入重叠区间：最多只有一个能提交。
+
+    不依赖线程调度时机的应用层“先查后插”漏洞会在这里稳定暴露：
+    没有数据库层保护时两个事务都会提交成功。
+    """
+    user = make_user()
+    room = make_room()
+    settings = connection.settings_dict
+    connect_kwargs = {
+        "dbname": settings["NAME"],
+        "user": settings["USER"],
+        "password": settings["PASSWORD"],
+        "host": settings["HOST"],
+        "port": settings["PORT"],
+        "connect_timeout": 10,
+    }
+    insert_sql = (
+        "INSERT INTO bookings_booking "
+        "(room_id, user_id, title, start_at, end_at, status, source, created_at) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)"
+    )
+    first_inserted = threading.Event()
+    second_ready = threading.Event()
+    commit_first = threading.Event()
+    results = {}
+
+    def transaction_a():
+        conn = psycopg.connect(**connect_kwargs)
+        conn.autocommit = False
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    insert_sql,
+                    [room.id, user.id, "raw-txA", dt(hours=10), dt(hours=11), "confirmed", "direct", BASE_NOW],
+                )
+            first_inserted.set()
+            second_ready.wait(15)
+            commit_first.wait(15)
+            conn.commit()
+            results["a"] = "committed"
+        except Exception as exc:  # pragma: no cover - 诊断用
+            conn.rollback()
+            results["a"] = f"error:{type(exc).__name__}"
+        finally:
+            conn.close()
+
+    def transaction_b():
+        conn = psycopg.connect(**connect_kwargs)
+        conn.autocommit = False
+        try:
+            first_inserted.wait(15)
+            second_ready.set()
+            with conn.cursor() as cur:
+                cur.execute(
+                    insert_sql,
+                    [room.id, user.id, "raw-txB", dt(hours=10, minutes=30), dt(hours=11, minutes=30), "confirmed", "direct", BASE_NOW],
+                )
+            conn.commit()
+            results["b"] = "committed"
+        except Exception as exc:
+            conn.rollback()
+            results["b"] = f"error:{type(exc).__name__}"
+        finally:
+            conn.close()
+
+    thread_a = threading.Thread(target=transaction_a)
+    thread_b = threading.Thread(target=transaction_b)
+    thread_a.start()
+    thread_b.start()
+    assert first_inserted.wait(15), "事务 A 未能写入"
+    # 给 B 时间真正进入 INSERT；有排他约束时 B 会阻塞到 A 提交，
+    # 没有约束时 B 会立刻写入成功。
+    time.sleep(0.5)
+    commit_first.set()
+    thread_a.join(20)
+    thread_b.join(20)
+    assert not thread_a.is_alive() and not thread_b.is_alive(), results
+    assert results.get("a") == "committed", results
+    assert str(results.get("b", "")).startswith("error:"), results
+    with connection.cursor() as cur:
+        cur.execute(
+            "SELECT COUNT(*) FROM bookings_booking WHERE room_id = %s AND status = 'confirmed'",
+            [room.id],
+        )
+        assert cur.fetchone()[0] == 1
