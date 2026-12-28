@@ -1,4 +1,4 @@
-"""RoomKit v1 路由。"""
+"""RoomKit v2 路由（参考解）。"""
 from django.urls import path
 
 from . import views
@@ -10,6 +10,12 @@ urlpatterns = [
         "api/bookings/<int:booking_id>/cancel/",
         views.booking_cancel,
         name="booking-cancel",
+    ),
+    path("api/waitlist/", views.waitlist_collection, name="waitlist-collection"),
+    path(
+        "api/waitlist/<int:waitlist_id>/cancel/",
+        views.waitlist_cancel,
+        name="waitlist-cancel",
     ),
     path(
         "api/reports/utilization/",
