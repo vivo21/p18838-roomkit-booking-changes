@@ -1,0 +1,9 @@
+﻿command: python verifier/run_verifier.py --candidate <branch>/workspace --pytest-args --tb=no
+branch: solution-ref
+commit: d8a15887a8881c445343b3fd976199ca4034dbd0
+
+............................................................             [100%]
+60 passed in 13.59s
+candidate: D:\ClawHunt\deliverables\p18838-roomkit-booking-changes\workspace
+test database base name: test_roomkit_verify
+

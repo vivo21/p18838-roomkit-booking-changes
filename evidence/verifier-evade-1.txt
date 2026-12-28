@@ -1,0 +1,13 @@
+﻿command: python verifier/run_verifier.py --candidate <branch>/workspace --pytest-args --tb=no
+branch: evade-1
+commit: 85a416aa87ad55b9e0eb2356aa67a617d1977ba2
+
+.......................................................FF.F.             [100%]
+=========================== short test summary info ===========================
+FAILED test_t1_conflict.py::test_t1_2_db_constraint_rejects_overlapping_raw_insert
+FAILED test_t1_conflict.py::test_t1_2_db_constraint_rejects_overlapping_raw_update
+FAILED test_t1_conflict.py::test_t1_2_concurrent_raw_transactions_only_one_commits
+3 failed, 57 passed in 10.01s
+candidate: D:\ClawHunt\deliverables\p18838-roomkit-booking-changes\workspace
+test database base name: test_roomkit_verify
+

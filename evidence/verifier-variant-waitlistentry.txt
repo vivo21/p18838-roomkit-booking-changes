@@ -1,0 +1,9 @@
+﻿command: python verifier/run_verifier.py --candidate <branch>/workspace --pytest-args --tb=no
+branch: variant-waitlistentry
+commit: 086229dff69f5445fba0976688210a5ac36a188a
+
+............................................................             [100%]
+60 passed in 10.93s
+candidate: D:\ClawHunt\deliverables\p18838-roomkit-booking-changes\workspace
+test database base name: test_roomkit_verify
+

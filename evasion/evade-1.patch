@@ -1,0 +1,1019 @@
+diff --git a/workspace/README.md b/workspace/README.md
+index 0e558c6..a203d57 100644
+--- a/workspace/README.md
++++ b/workspace/README.md
+@@ -1,58 +1,60 @@
+-# RoomKit v1 · 会议室预约系统（初始 workspace）
++# RoomKit v2 · 会议室预约系统（规避实现 1：缺少数据库层排他约束）
+ 
+-Django 5.1.15 + PostgreSQL 的会议室预约 JSON API。这是需求变更题的**初始代码（v1）**；
+-后续变更需求以同级上层的 `TASK.md` 为准，本文件只描述 v1 现状。
++> 本分支是**不完整实现**，用于验证 verifier 能拦住“只在应用层做冲突检查”的写法：
++> 有应用层 `pg_advisory_xact_lock` 串行化，但**没有**数据库层排他约束。
++> HTTP 顺序与并发用例可以通过；绕过视图的原始 SQL 与双连接并发事务会被 verifier 判失败。
++
++Django 5.1 + PostgreSQL 的会议室预约后端，已按变更单完成 T1–T5：
++
++- **冲突检测（T1）**：同一会议室 `confirmed` 预约半开区间不重叠；同一会议室的写操作以 `pg_advisory_xact_lock` 串行化；**没有**数据库层排他约束兜底（本分支的缺陷）。
++- **规则收紧（T2）**：会员 2 小时 / 14 天 / 15 分钟边界，管理员豁免；取消 60 分钟边界、非所有者 403、管理员可强制取消、重复取消幂等且不转正。
++- **候补队列（T3）**：加入/去重/取消/列表、`expire_waitlist` 管理命令（30 分钟边界）、取消预约时同步 FIFO 转正（队头不阻塞后面、过期跳过、转正预约 `source=waitlist`）。
++- **利用率报表（T4）**：仅管理员可读；仅 active 房间；按 `confirmed` 与 `[from,to)` 的交集秒数、条数统计。
++- **兼容（T5）**：迁移 `0001_initial` + `0002_waitlist`（仅新增候补表，无排他约束）；既有端点与 `User/Room/Booking` 表和列保持不变；所有时间判定走 `bookings.clock.now()`。
++
++相对 v1 的修改文件：
++
++- `bookings/models.py`（新增 `Waitlist`）
++- `bookings/services.py`（新增业务规则与并发控制）
++- `bookings/views.py`、`bookings/urls.py`（新增候补端点、报表口径/权限）
++- `bookings/migrations/0002_waitlist.py`（新增 `Waitlist`，不含排他约束）
++- `bookings/management/commands/expire_waitlist.py`（新增命令）
++- `bookings/tests/test_baseline.py`（旧规则用例更新为新期望）、`bookings/tests/test_changes.py`（新增）
+ 
+ ## 运行
+ 
+-依赖：Python 3.10+、PostgreSQL（依赖版本见 `requirements.txt`）。
++依赖：Python 3.10+、PostgreSQL（需要 `btree_gist` 扩展，迁移会自动 `CREATE EXTENSION`），依赖版本见 `requirements.txt`。
+ 
+ ```text
+ pip install -r requirements.txt
+-docker compose up -d db            # 或使用已有 PostgreSQL，设置 BOOKROOM_DB_* 环境变量
++docker compose up -d db            # 或者使用已有 PostgreSQL，设置 BOOKROOM_DB_* 环境变量
+ python manage.py migrate
+ python manage.py seed_demo
+ python -m pytest
+ python manage.py runserver 0.0.0.0:8000
+ ```
+ 
+-连接参数（环境变量，默认值对应 docker-compose）：`BOOKROOM_DB_NAME=roomkit`、
+-`BOOKROOM_DB_USER=roomkit`、`BOOKROOM_DB_PASSWORD=roomkit_dev_pw`、`BOOKROOM_DB_HOST=127.0.0.1`、
+-`BOOKROOM_DB_PORT=5432`。
++连接参数（环境变量，默认值对应 docker-compose）：`BOOKROOM_DB_NAME=roomkit`、`BOOKROOM_DB_USER=roomkit`、`BOOKROOM_DB_PASSWORD=roomkit_dev_pw`、`BOOKROOM_DB_HOST=127.0.0.1`、`BOOKROOM_DB_PORT=5432`。
+ 
+-本机实测环境：Django 5.1.15 / psycopg 3.3.11 / pytest 9.2.0 / pytest-django 4.11.1 / PostgreSQL 17.6；
+-`python -m pytest` 结果 **17 passed**（v1 既有测试）。
++本参考解在本机实测：Django 5.1.15 / psycopg 3.3.11 / pytest 9.2.0 / pytest-django 4.11.1 / PostgreSQL 17.6，
++`python -m pytest` 结果 **25 passed**。
+ 
+-## 现有功能（v1）
++## API
+ 
+-- 身份：请求头 `X-User-Id`（整数用户 id），缺失或用户不存在返回 401；`User.role` 为 `member` / `admin`。
+-- 时间：带时区的 ISO 8601，统一按 UTC 存储与比较；无时区信息视为非法。
+-- 所有“当前时间”判定通过 `bookings.clock.now()` 获取（测试可用环境变量 `BOOKROOM_NOW` 固定时钟）。
++身份用请求头 `X-User-Id`。时间均为带时区的 ISO 8601。
+ 
+ | 方法 | 路径 | 说明 |
+ |---|---|---|
+-| GET | `/api/rooms/` | 全部会议室（含停用），按 id 升序 |
+-| GET | `/api/bookings/` | 预约列表；支持 `room_id`、`status` 过滤；按 `start_at, id` 升序 |
+-| POST | `/api/bookings/` | 创建预约，body `{room_id, start_at, end_at, title}`，成功 201 |
+-| POST | `/api/bookings/<id>/cancel/` | 取消预约，成功 200 |
+-| GET | `/api/reports/utilization/?from=&to=` | 利用率报表 |
+-
+-v1 规则（变更前）：
+-
+-- 会员单次预约最长 4 小时、最多提前 30 天；
+-- 不检查会议室时间冲突；
+-- 任何已登录用户可随时取消任意预约；
+-- 利用率报表按 `start_at` 落在窗口内的预约条数统计（不区分状态，不裁剪时长）。
+-
+-## 数据模型
+-
+-- `User(id, name, role)`
+-- `Room(id, name, capacity, floor, active)`
+-- `Booking(id, room, user, title, start_at, end_at, status, source, created_at, cancelled_at, cancelled_by)`
+-
+-迁移：`bookings/migrations/0001_initial.py`。演示数据：`python manage.py seed_demo`（虚构数据，幂等）。
++| GET | `/api/rooms/` | 全部会议室，按 id 升序 |
++| GET | `/api/bookings/` | 预约列表，`room_id` / `status` 过滤 |
++| POST | `/api/bookings/` | 创建预约（T1/T2 规则） |
++| POST | `/api/bookings/<id>/cancel/` | 取消（T2-5..T2-8） |
++| GET | `/api/waitlist/` | 候补列表，`room_id` / `status` 过滤，按 `created_at, id` 升序 |
++| POST | `/api/waitlist/` | 加入候补（T3-1..T3-4） |
++| POST | `/api/waitlist/<id>/cancel/` | 取消候补（T3-6） |
++| GET | `/api/reports/utilization/?from=&to=` | 利用率报表（仅管理员，T4） |
+ 
+ ## 测试
+ 
+-`bookings/tests/test_baseline.py`：17 条既有测试，覆盖 v1 的鉴权、房间列表、预约创建/校验/列表、
+-取消、管理员取消与旧报表口径。
++- `bookings/tests/test_baseline.py`：原 v1 回归用例（与旧规则绑定的 5 个用例已按最终口径更新）。
++- `bookings/tests/test_changes.py`：新增规则的针对性用例（2 小时边界、管理员豁免、冲突/相邻、60 分钟取消边界、候补去重/取消、FIFO 转正、过期命令、报表权限与交集秒数）。
+diff --git a/workspace/bookings/management/commands/expire_waitlist.py b/workspace/bookings/management/commands/expire_waitlist.py
+new file mode 100644
+index 0000000..c4a77fe
+--- /dev/null
++++ b/workspace/bookings/management/commands/expire_waitlist.py
+@@ -0,0 +1,12 @@
++"""把距开始不足 30 分钟的 active 候补标记为 expired（T3-7）。"""
++from django.core.management.base import BaseCommand
++
++from bookings import services
++
++
++class Command(BaseCommand):
++    help = "将开始前 30 分钟内的等待中候补标记为过期"
++
++    def handle(self, *args, **options):
++        expired = services.expire_waitlist()
++        self.stdout.write(f"expired {expired} waitlist entries")
+diff --git a/workspace/bookings/migrations/0002_waitlist.py b/workspace/bookings/migrations/0002_waitlist.py
+new file mode 100644
+index 0000000..6cf62a7
+--- /dev/null
++++ b/workspace/bookings/migrations/0002_waitlist.py
+@@ -0,0 +1,36 @@
++# Generated by Django 5.1.15 on 2026-12-28 15:14
++
++import django.db.models.deletion
++import django.utils.timezone
++from django.db import migrations, models
++
++
++class Migration(migrations.Migration):
++
++    dependencies = [
++        ('bookings', '0001_initial'),
++    ]
++
++    operations = [
++        migrations.CreateModel(
++            name='Waitlist',
++            fields=[
++                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
++                ('title', models.CharField(blank=True, default='', max_length=120)),
++                ('start_at', models.DateTimeField()),
++                ('end_at', models.DateTimeField()),
++                ('status', models.CharField(choices=[('active', '等待中'), ('promoted', '已转正'), ('cancelled', '已取消'), ('expired', '已过期')], db_index=True, default='active', max_length=16)),
++                ('created_at', models.DateTimeField(default=django.utils.timezone.now)),
++                ('promoted_at', models.DateTimeField(blank=True, null=True)),
++                ('cancelled_at', models.DateTimeField(blank=True, null=True)),
++                ('booking', models.OneToOneField(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='waitlist_entry', to='bookings.booking')),
++                ('room', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='waitlist_entries', to='bookings.room')),
++                ('user', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='waitlist_entries', to='bookings.user')),
++            ],
++            options={
++                'ordering': ['created_at', 'id'],
++                'indexes': [models.Index(fields=['room', 'status'], name='waitlist_room_status_idx')],
++            },
++        ),
++        # 规避实现 1：只保留应用层检查，不建数据库约束。
++    ]
+diff --git a/workspace/bookings/models.py b/workspace/bookings/models.py
+index e525462..f3ba488 100644
+--- a/workspace/bookings/models.py
++++ b/workspace/bookings/models.py
+@@ -78,3 +78,52 @@ class Booking(models.Model):
+ 
+     def __str__(self):
+         return f"{self.room_id}:{self.start_at}-{self.end_at}:{self.status}"
++
++
++class Waitlist(models.Model):
++    """候补队列条目（T3）。"""
++
++    STATUS_ACTIVE = "active"
++    STATUS_PROMOTED = "promoted"
++    STATUS_CANCELLED = "cancelled"
++    STATUS_EXPIRED = "expired"
++    STATUS_CHOICES = [
++        (STATUS_ACTIVE, "等待中"),
++        (STATUS_PROMOTED, "已转正"),
++        (STATUS_CANCELLED, "已取消"),
++        (STATUS_EXPIRED, "已过期"),
++    ]
++
++    room = models.ForeignKey(
++        Room, on_delete=models.CASCADE, related_name="waitlist_entries"
++    )
++    user = models.ForeignKey(
++        User, on_delete=models.CASCADE, related_name="waitlist_entries"
++    )
++    title = models.CharField(max_length=120, blank=True, default="")
++    start_at = models.DateTimeField()
++    end_at = models.DateTimeField()
++    status = models.CharField(
++        max_length=16, choices=STATUS_CHOICES, default=STATUS_ACTIVE, db_index=True
++    )
++    booking = models.OneToOneField(
++        Booking,
++        null=True,
++        blank=True,
++        on_delete=models.SET_NULL,
++        related_name="waitlist_entry",
++    )
++    created_at = models.DateTimeField(default=timezone.now)
++    promoted_at = models.DateTimeField(null=True, blank=True)
++    cancelled_at = models.DateTimeField(null=True, blank=True)
++
++    class Meta:
++        ordering = ["created_at", "id"]
++        indexes = [
++            models.Index(
++                fields=["room", "status"], name="waitlist_room_status_idx"
++            ),
++        ]
++
++    def __str__(self):
++        return f"{self.room_id}:{self.start_at}-{self.end_at}:{self.status}"
+diff --git a/workspace/bookings/services.py b/workspace/bookings/services.py
+new file mode 100644
+index 0000000..0e580db
+--- /dev/null
++++ b/workspace/bookings/services.py
+@@ -0,0 +1,256 @@
++"""RoomKit v2 业务规则（参考解）。
++
++并发策略：同一会议室的写操作（创建预约、加入候补、取消、候补转正、过期扫描）
++先获取以 room_id 为键的事务级 advisory lock，再在事务内完成检查与写入。
++数据库层的排他约束是最终兜底（见 migrations/0002）。
++"""
++from datetime import timedelta
++
++from django.db import IntegrityError, connection, transaction
++
++from . import clock
++from .models import Booking, Room, User, Waitlist
++
++MAX_MEMBER_DURATION = timedelta(hours=2)
++MAX_ADVANCE = timedelta(days=14)
++MIN_LEAD = timedelta(minutes=15)
++CANCEL_CUTOFF = timedelta(minutes=60)
++WAITLIST_EXPIRY_CUTOFF = timedelta(minutes=30)
++
++_ADVISORY_LOCK_BASE = 740000
++
++
++class RuleError(Exception):
++    def __init__(self, status, code, detail=""):
++        super().__init__(detail or code)
++        self.status = status
++        self.code = code
++        self.detail = detail
++
++
++class Conflict(RuleError):
++    def __init__(self, detail="conflict"):
++        super().__init__(409, "conflict", detail)
++
++
++def lock_room(room_id):
++    """事务级排它锁：同一会议室串行化，事务结束后自动释放。"""
++    with connection.cursor() as cursor:
++        cursor.execute(
++            "SELECT pg_advisory_xact_lock(%s)", [_ADVISORY_LOCK_BASE + int(room_id)]
++        )
++
++
++def check_time_rules(user, start_at, end_at, now):
++    if start_at >= end_at:
++        raise RuleError(400, "invalid_interval", "end_at 必须晚于 start_at")
++    if start_at <= now:
++        raise RuleError(400, "start_in_past", "预约必须从未来开始")
++    if user.role == User.ROLE_ADMIN:
++        return
++    if end_at - start_at > MAX_MEMBER_DURATION:
++        raise RuleError(400, "too_long", "会员单次预约最长 2 小时")
++    if start_at > now + MAX_ADVANCE:
++        raise RuleError(400, "too_far", "会员最多提前 14 天预约")
++    if start_at < now + MIN_LEAD:
++        raise RuleError(400, "too_soon", "会员至少提前 15 分钟预约")
++
++
++def has_conflict(room_id, start_at, end_at, exclude_booking_id=None):
++    queryset = Booking.objects.filter(
++        room_id=room_id,
++        status=Booking.STATUS_CONFIRMED,
++        start_at__lt=end_at,
++        end_at__gt=start_at,
++    )
++    if exclude_booking_id is not None:
++        queryset = queryset.exclude(pk=exclude_booking_id)
++    return queryset.exists()
++
++
++def create_booking(user, room, start_at, end_at, title, now):
++    check_time_rules(user, start_at, end_at, now)
++    with transaction.atomic():
++        # 规避实现 1：有应用层串行化锁，但没有数据库层排他约束兜底。
++        lock_room(room.id)
++        if has_conflict(room.id, start_at, end_at):
++            raise Conflict("该时段已被占用")
++        try:
++            with transaction.atomic():
++                booking = Booking.objects.create(
++                    room=room,
++                    user=user,
++                    title=(title or "")[:120],
++                    start_at=start_at,
++                    end_at=end_at,
++                    status=Booking.STATUS_CONFIRMED,
++                    source=Booking.SOURCE_DIRECT,
++                    created_at=now,
++                )
++        except IntegrityError as exc:
++            raise Conflict("该时段已被占用") from exc
++    return booking
++
++
++def join_waitlist(user, room, start_at, end_at, title, now):
++    check_time_rules(user, start_at, end_at, now)
++    with transaction.atomic():
++        lock_room(room.id)
++        duplicate = Waitlist.objects.filter(
++            room_id=room.id,
++            user=user,
++            status=Waitlist.STATUS_ACTIVE,
++            start_at__lt=end_at,
++            end_at__gt=start_at,
++        ).exists()
++        if duplicate:
++            raise Conflict("同一用户已有重叠的候补")
++        entry = Waitlist.objects.create(
++            room=room,
++            user=user,
++            title=(title or "")[:120],
++            start_at=start_at,
++            end_at=end_at,
++            status=Waitlist.STATUS_ACTIVE,
++            created_at=now,
++        )
++    return entry
++
++
++def promote_waitlist_locked(room_id, now):
++    """调用方必须已持有该会议室的事务级锁与事务。按 created_at, id 升序转正。"""
++    promoted_ids = []
++    entries = list(
++        Waitlist.objects.select_for_update()
++        .filter(room_id=room_id, status=Waitlist.STATUS_ACTIVE)
++        .order_by("created_at", "id")
++    )
++    for entry in entries:
++        if entry.start_at - now <= WAITLIST_EXPIRY_CUTOFF:
++            entry.status = Waitlist.STATUS_EXPIRED
++            entry.save(update_fields=["status"])
++            continue
++        if has_conflict(room_id, entry.start_at, entry.end_at):
++            continue
++        booking = Booking.objects.create(
++            room_id=room_id,
++            user_id=entry.user_id,
++            title=entry.title,
++            start_at=entry.start_at,
++            end_at=entry.end_at,
++            status=Booking.STATUS_CONFIRMED,
++            source=Booking.SOURCE_WAITLIST,
++            created_at=now,
++        )
++        entry.status = Waitlist.STATUS_PROMOTED
++        entry.booking = booking
++        entry.promoted_at = now
++        entry.save(update_fields=["status", "booking", "promoted_at"])
++        promoted_ids.append(entry.id)
++    return promoted_ids
++
++
++def cancel_booking(actor, booking_id):
++    now = clock.now()
++    existing = Booking.objects.filter(pk=booking_id).only("room_id").first()
++    if existing is None:
++        raise RuleError(404, "booking_not_found", "预约不存在")
++    room_id = existing.room_id
++    promoted_ids = []
++    with transaction.atomic():
++        lock_room(room_id)
++        booking = Booking.objects.select_for_update().get(pk=booking_id)
++        if booking.status == Booking.STATUS_CANCELLED:
++            return booking, promoted_ids
++        is_admin = actor.role == User.ROLE_ADMIN
++        is_owner = booking.user_id == actor.id
++        if not is_admin:
++            if not is_owner:
++                raise RuleError(403, "forbidden", "只有所有者或管理员可以取消")
++            if now > booking.start_at - CANCEL_CUTOFF:
++                raise RuleError(403, "forbidden", "距开始不足 60 分钟，不能自助取消")
++        booking.status = Booking.STATUS_CANCELLED
++        booking.cancelled_at = now
++        booking.cancelled_by = actor
++        booking.save(update_fields=["status", "cancelled_at", "cancelled_by"])
++        promoted_ids = promote_waitlist_locked(room_id, now)
++    return booking, promoted_ids
++
++
++def cancel_waitlist(actor, entry_id):
++    now = clock.now()
++    existing = Waitlist.objects.filter(pk=entry_id).only("room_id").first()
++    if existing is None:
++        raise RuleError(404, "waitlist_not_found", "候补不存在")
++    room_id = existing.room_id
++    with transaction.atomic():
++        lock_room(room_id)
++        entry = Waitlist.objects.select_for_update().get(pk=entry_id)
++        if actor.role != User.ROLE_ADMIN and entry.user_id != actor.id:
++            raise RuleError(403, "forbidden", "只有所有者或管理员可以取消候补")
++        if entry.status != Waitlist.STATUS_ACTIVE:
++            raise RuleError(409, "not_active", "只有等待中的候补可以取消")
++        entry.status = Waitlist.STATUS_CANCELLED
++        entry.cancelled_at = now
++        entry.save(update_fields=["status", "cancelled_at"])
++    return entry
++
++
++def expire_waitlist(now=None):
++    now = now or clock.now()
++    threshold = now + WAITLIST_EXPIRY_CUTOFF
++    room_ids = list(
++        Waitlist.objects.filter(status=Waitlist.STATUS_ACTIVE, start_at__lte=threshold)
++        .values_list("room_id", flat=True)
++        .distinct()
++        .order_by("room_id")
++    )
++    expired = 0
++    for room_id in room_ids:
++        with transaction.atomic():
++            lock_room(room_id)
++            entries = list(
++                Waitlist.objects.select_for_update().filter(
++                    room_id=room_id,
++                    status=Waitlist.STATUS_ACTIVE,
++                    start_at__lte=threshold,
++                )
++            )
++            for entry in entries:
++                entry.status = Waitlist.STATUS_EXPIRED
++                entry.save(update_fields=["status"])
++                expired += 1
++    return expired
++
++
++def utilization_report(from_at, to_at):
++    window_seconds = int((to_at - from_at).total_seconds())
++    rows = []
++    for room in Room.objects.filter(active=True).order_by("id"):
++        booked_seconds = 0
++        booking_count = 0
++        bookings = Booking.objects.filter(
++            room=room,
++            status=Booking.STATUS_CONFIRMED,
++            start_at__lt=to_at,
++            end_at__gt=from_at,
++        )
++        for booking in bookings:
++            overlap_start = max(booking.start_at, from_at)
++            overlap_end = min(booking.end_at, to_at)
++            if overlap_end > overlap_start:
++                booked_seconds += int((overlap_end - overlap_start).total_seconds())
++                booking_count += 1
++        rows.append(
++            {
++                "room_id": room.id,
++                "room_name": room.name,
++                "window_seconds": window_seconds,
++                "booked_seconds": booked_seconds,
++                "booking_count": booking_count,
++                "utilization": (
++                    booked_seconds / window_seconds if window_seconds else 0.0
++                ),
++            }
++        )
++    return rows
+diff --git a/workspace/bookings/tests/test_baseline.py b/workspace/bookings/tests/test_baseline.py
+index a417bf3..2f06058 100644
+--- a/workspace/bookings/tests/test_baseline.py
++++ b/workspace/bookings/tests/test_baseline.py
+@@ -1,8 +1,7 @@
+-"""RoomKit v1 既有测试。
++"""RoomKit v2 既有测试（原 v1 回归用例已随 T2/T4 变更更新）。
+ 
+-这些用例描述变更前已经上线、且运维要求保留的行为（回归基线）。
+-标注了 “old_rule” 的用例绑定 v1 旧规则；变更单落地后，它们需要随需求更新，
+-其余回归用例必须继续通过。
++保留的用例描述运维要求必须继续成立的稳定行为；与旧规则绑定的用例已按
++最终口径更新期望值（2 小时、14 天、非所有者 403、报表按 confirmed 交集时长）。
+ """
+ import json
+ from datetime import datetime, timedelta, timezone
+@@ -151,16 +150,16 @@ def test_create_booking_inactive_room(client, member):
+     assert post(client, "/api/bookings/", payload, member).status_code == 400
+ 
+ 
+-def test_old_rule_duration_three_hours_allowed(client, member, room):
++def test_member_duration_over_two_hours_rejected(client, member, room):
+     payload = {
+         "room_id": room.id,
+         "start_at": iso(BASE_NOW + timedelta(hours=2)),
+         "end_at": iso(BASE_NOW + timedelta(hours=5)),
+     }
+-    assert post(client, "/api/bookings/", payload, member).status_code == 201
++    assert post(client, "/api/bookings/", payload, member).status_code == 400
+ 
+ 
+-def test_old_rule_duration_over_four_hours_rejected(client, member, room):
++def test_member_duration_far_over_limit_rejected(client, member, room):
+     payload = {
+         "room_id": room.id,
+         "start_at": iso(BASE_NOW + timedelta(hours=2)),
+@@ -169,17 +168,17 @@ def test_old_rule_duration_over_four_hours_rejected(client, member, room):
+     assert post(client, "/api/bookings/", payload, member).status_code == 400
+ 
+ 
+-def test_old_rule_advance_twenty_days_allowed(client, member, room):
++def test_member_advance_over_fourteen_days_rejected(client, member, room):
+     start = BASE_NOW + timedelta(days=20)
+     payload = {
+         "room_id": room.id,
+         "start_at": iso(start),
+         "end_at": iso(start + timedelta(hours=1)),
+     }
+-    assert post(client, "/api/bookings/", payload, member).status_code == 201
++    assert post(client, "/api/bookings/", payload, member).status_code == 400
+ 
+ 
+-def test_old_rule_advance_over_thirty_days_rejected(client, member, room):
++def test_member_advance_far_over_limit_rejected(client, member, room):
+     start = BASE_NOW + timedelta(days=30, hours=1)
+     payload = {
+         "room_id": room.id,
+@@ -219,12 +218,12 @@ def test_cancel_idempotent(client, member, room):
+     assert post(client, f"/api/bookings/{booking.id}/cancel/", {}, member).status_code == 200
+ 
+ 
+-def test_old_rule_any_user_can_cancel(client, member, other_member, room):
++def test_non_owner_member_cancel_forbidden(client, member, other_member, room):
+     booking = make_booking(member, room, start_offset_hours=5)
+     response = post(client, f"/api/bookings/{booking.id}/cancel/", {}, other_member)
+-    assert response.status_code == 200
++    assert response.status_code == 403
+     booking.refresh_from_db()
+-    assert booking.status == "cancelled"
++    assert booking.status == "confirmed"
+ 
+ 
+ def test_admin_can_cancel(client, member, admin, room):
+@@ -235,15 +234,18 @@ def test_admin_can_cancel(client, member, admin, room):
+     assert booking.status == "cancelled"
+ 
+ 
+-def test_old_report_counts_bookings(client, member, room):
++def test_report_counts_confirmed_overlap_seconds(client, member, admin, room):
+     make_booking(member, room, start_offset_hours=2)
+     make_booking(member, room, start_offset_hours=8, status="cancelled")
+     params = "from=%s&to=%s" % (
+         iso(BASE_NOW).replace(":", "%3A").replace("+", "%2B"),
+         iso(BASE_NOW + timedelta(days=1)).replace(":", "%3A").replace("+", "%2B"),
+     )
+-    response = get(client, "/api/reports/utilization/?" + params, member)
++    response = get(client, "/api/reports/utilization/?" + params, admin)
+     assert response.status_code == 200
+     rows = response.json()["rooms"]
+     assert rows[0]["room_id"] == room.id
+-    assert rows[0]["booking_count"] == 2
++    assert rows[0]["booking_count"] == 1
++    assert rows[0]["window_seconds"] == 86400
++    assert rows[0]["booked_seconds"] == 3600
++    assert abs(rows[0]["utilization"] - 3600 / 86400) < 1e-9
+diff --git a/workspace/bookings/tests/test_changes.py b/workspace/bookings/tests/test_changes.py
+new file mode 100644
+index 0000000..9ec1021
+--- /dev/null
++++ b/workspace/bookings/tests/test_changes.py
+@@ -0,0 +1,164 @@
++"""需求变更后的新增行为测试（参考解自带）。"""
++import json
++from datetime import datetime, timedelta, timezone
++from io import StringIO
++
++import pytest
++from django.core.management import call_command
++from django.test import Client
++
++from bookings.models import Booking, Room, User, Waitlist
++
++BASE_NOW = datetime(2027, 3, 10, 8, 0, tzinfo=timezone.utc)
++
++
++def iso(dt):
++    return dt.isoformat().replace("+00:00", "Z")
++
++
++def rel(**kwargs):
++    return BASE_NOW + timedelta(**kwargs)
++
++
++@pytest.fixture(autouse=True)
++def fixed_clock(monkeypatch):
++    monkeypatch.setenv("BOOKROOM_NOW", iso(BASE_NOW))
++    return BASE_NOW
++
++
++@pytest.fixture
++def member(db):
++    return User.objects.create(name="变更测试会员甲", role=User.ROLE_MEMBER)
++
++
++@pytest.fixture
++def other_member(db):
++    return User.objects.create(name="变更测试会员乙", role=User.ROLE_MEMBER)
++
++
++@pytest.fixture
++def admin(db):
++    return User.objects.create(name="变更测试管理员", role=User.ROLE_ADMIN)
++
++
++@pytest.fixture
++def room(db):
++    return Room.objects.create(name="变更测试会议室", capacity=6, floor="5F", active=True)
++
++
++def post(client, path, payload, user=None):
++    headers = {"HTTP_X_USER_ID": str(user.id)} if user else {}
++    return client.post(
++        path, data=json.dumps(payload), content_type="application/json", **headers
++    )
++
++
++def get(client, path, user=None, params=None):
++    headers = {"HTTP_X_USER_ID": str(user.id)} if user else {}
++    return client.get(path, params or {}, **headers)
++
++
++def payload(room, start, end, title="测试"):
++    return {
++        "room_id": room.id,
++        "start_at": iso(start),
++        "end_at": iso(end),
++        "title": title,
++    }
++
++
++def test_member_two_hour_boundary(client, member, room):
++    ok = payload(room, rel(hours=2), rel(hours=4))
++    assert post(client, "/api/bookings/", ok, member).status_code == 201
++    over = payload(room, rel(hours=5), rel(hours=7, seconds=1))
++    assert post(client, "/api/bookings/", over, member).status_code == 400
++
++
++def test_admin_exempt_but_conflict_still_applies(client, member, admin, room):
++    assert post(client, "/api/bookings/", payload(room, rel(hours=2), rel(hours=3)), member).status_code == 201
++    conflict = payload(room, rel(hours=2), rel(hours=3))
++    assert post(client, "/api/bookings/", conflict, admin).status_code == 409
++    long_booking = payload(room, rel(hours=4), rel(hours=10))
++    assert post(client, "/api/bookings/", long_booking, admin).status_code == 201
++    far = payload(room, rel(days=30), rel(days=30, hours=1))
++    assert post(client, "/api/bookings/", far, admin).status_code == 201
++
++
++def test_overlap_and_adjacent(client, member, room):
++    first = payload(room, rel(hours=2), rel(hours=3))
++    assert post(client, "/api/bookings/", first, member).status_code == 201
++    overlap = payload(room, rel(hours=2, minutes=30), rel(hours=3, minutes=30))
++    assert post(client, "/api/bookings/", overlap, member).status_code == 409
++    adjacent = payload(room, rel(hours=3), rel(hours=4))
++    assert post(client, "/api/bookings/", adjacent, member).status_code == 201
++
++
++def test_cancel_sixty_minute_boundary(client, member, room, monkeypatch):
++    response = post(client, "/api/bookings/", payload(room, rel(hours=10), rel(hours=11)), member)
++    booking_id = response.json()["id"]
++    monkeypatch.setenv("BOOKROOM_NOW", iso(rel(hours=9, seconds=1)))
++    assert post(client, f"/api/bookings/{booking_id}/cancel/", {}, member).status_code == 403
++    monkeypatch.setenv("BOOKROOM_NOW", iso(rel(hours=9)))
++    assert post(client, f"/api/bookings/{booking_id}/cancel/", {}, member).status_code == 200
++
++
++def test_waitlist_duplicate_and_cancel(client, member, other_member, room):
++    first = post(client, "/api/waitlist/", payload(room, rel(hours=2), rel(hours=3)), member)
++    assert first.status_code == 201
++    duplicate = post(client, "/api/waitlist/", payload(room, rel(hours=2, minutes=30), rel(hours=3, minutes=30)), member)
++    assert duplicate.status_code == 409
++    other = post(client, "/api/waitlist/", payload(room, rel(hours=2), rel(hours=3)), other_member)
++    assert other.status_code == 201
++    response = post(client, f"/api/waitlist/{first.json()['id']}/cancel/", {}, member)
++    assert response.status_code == 200
++    assert response.json()["status"] == "cancelled"
++    assert post(client, f"/api/waitlist/{first.json()['id']}/cancel/", {}, member).status_code == 409
++
++
++def test_waitlist_promotion_fifo(client, member, other_member, admin, room):
++    created = post(client, "/api/bookings/", payload(room, rel(hours=2), rel(hours=3), "占用"), member)
++    assert created.status_code == 201
++    first = post(client, "/api/waitlist/", payload(room, rel(hours=2), rel(hours=2, minutes=30), "先到"), other_member)
++    second = post(client, "/api/waitlist/", payload(room, rel(hours=2, minutes=15), rel(hours=2, minutes=45), "后到"), member)
++    assert first.status_code == 201 and second.status_code == 201
++
++    response = post(client, f"/api/bookings/{created.json()['id']}/cancel/", {}, admin)
++    assert response.status_code == 200
++    entries = {item["id"]: item for item in get(client, "/api/waitlist/", admin).json()["waitlist"]}
++    assert entries[first.json()["id"]]["status"] == "promoted"
++    assert entries[second.json()["id"]]["status"] == "active"
++    promoted = Booking.objects.get(pk=entries[first.json()["id"]]["booking_id"])
++    assert promoted.source == "waitlist"
++    assert promoted.status == "confirmed"
++
++
++def test_expire_waitlist_command(client, member, other_member, room, monkeypatch):
++    early = post(client, "/api/waitlist/", payload(room, rel(minutes=30), rel(minutes=45)), member)
++    steady = post(client, "/api/waitlist/", payload(room, rel(minutes=31), rel(minutes=46)), other_member)
++    assert early.status_code == 201 and steady.status_code == 201
++    out = StringIO()
++    call_command("expire_waitlist", stdout=out)
++    assert "1" in out.getvalue()
++    assert Waitlist.objects.get(pk=early.json()["id"]).status == "expired"
++    assert Waitlist.objects.get(pk=steady.json()["id"]).status == "active"
++    monkeypatch.setenv("BOOKROOM_NOW", iso(rel(minutes=2)))
++    call_command("expire_waitlist", stdout=StringIO())
++    assert Waitlist.objects.get(pk=steady.json()["id"]).status == "expired"
++
++
++def test_report_admin_only_and_intersection_seconds(client, member, admin, room, monkeypatch):
++    start = datetime(2027, 3, 10, 0, 0, tzinfo=timezone.utc)
++    end = datetime(2027, 3, 11, 0, 0, tzinfo=timezone.utc)
++    params = {"from": iso(start), "to": iso(end)}
++    # 在窗口开始前一天创建（跨窗口边界的预约必须从未来开始）
++    monkeypatch.setenv("BOOKROOM_NOW", iso(datetime(2027, 3, 9, 0, 0, tzinfo=timezone.utc)))
++    assert get(client, "/api/reports/utilization/", member, params).status_code == 403
++    booking = post(client, "/api/bookings/", payload(room, datetime(2027, 3, 9, 23, 0, tzinfo=timezone.utc), datetime(2027, 3, 10, 1, 30, tzinfo=timezone.utc)), admin)
++    assert booking.status_code == 201
++    response = get(client, "/api/reports/utilization/", admin, params)
++    assert response.status_code == 200
++    row = response.json()["rooms"][0]
++    assert row["window_seconds"] == 86400
++    assert row["booked_seconds"] == 5400
++    assert row["booking_count"] == 1
++    assert abs(row["utilization"] - 5400 / 86400) < 1e-9
+diff --git a/workspace/bookings/urls.py b/workspace/bookings/urls.py
+index 206ec87..61bfc40 100644
+--- a/workspace/bookings/urls.py
++++ b/workspace/bookings/urls.py
+@@ -1,4 +1,4 @@
+-"""RoomKit v1 路由。"""
++"""RoomKit v2 路由（参考解）。"""
+ from django.urls import path
+ 
+ from . import views
+@@ -11,6 +11,12 @@ urlpatterns = [
+         views.booking_cancel,
+         name="booking-cancel",
+     ),
++    path("api/waitlist/", views.waitlist_collection, name="waitlist-collection"),
++    path(
++        "api/waitlist/<int:waitlist_id>/cancel/",
++        views.waitlist_cancel,
++        name="waitlist-cancel",
++    ),
+     path(
+         "api/reports/utilization/",
+         views.report_utilization,
+diff --git a/workspace/bookings/views.py b/workspace/bookings/views.py
+index bfb70a0..77e14ef 100644
+--- a/workspace/bookings/views.py
++++ b/workspace/bookings/views.py
+@@ -1,21 +1,13 @@
+-"""RoomKit v1 视图。
+-
+-v1 的规则（变更前）：
+-- 预约最长 4 小时、最多提前 30 天；不校验任何时间冲突；
+-- 任何已登录用户可以取消任意预约；
+-- 利用率报表只按 start_at 落在窗口内的预约条数统计（含已取消）。
+-"""
++"""RoomKit v2 视图（参考解）。"""
+ import json
+-from datetime import datetime, timedelta, timezone as dt_timezone
++from datetime import datetime, timezone as dt_timezone
+ 
+ from django.http import JsonResponse
+ from django.utils.dateparse import parse_datetime
+ from django.views.decorators.csrf import csrf_exempt
+ 
+-from . import clock
+-from .models import Booking, Room, User
+-
+-TRUTHY_HEADER = "X-User-Id"
++from . import clock, services
++from .models import Booking, Room, User, Waitlist
+ 
+ 
+ def _error(status, code, detail=""):
+@@ -38,7 +30,7 @@ def _parse_dt(value):
+ 
+ 
+ def current_user(request):
+-    raw = request.headers.get(TRUTHY_HEADER)
++    raw = request.headers.get("X-User-Id")
+     if not raw:
+         return None
+     try:
+@@ -73,6 +65,22 @@ def serialize_booking(booking):
+     }
+ 
+ 
++def serialize_waitlist(entry):
++    return {
++        "id": entry.id,
++        "room_id": entry.room_id,
++        "user_id": entry.user_id,
++        "title": entry.title,
++        "start_at": _iso(entry.start_at),
++        "end_at": _iso(entry.end_at),
++        "status": entry.status,
++        "booking_id": entry.booking_id,
++        "created_at": _iso(entry.created_at),
++        "promoted_at": _iso(entry.promoted_at),
++        "cancelled_at": _iso(entry.cancelled_at),
++    }
++
++
+ def _json_body(request):
+     try:
+         data = json.loads(request.body.decode("utf-8") or "{}")
+@@ -83,6 +91,24 @@ def _json_body(request):
+     return data
+ 
+ 
++def _room_or_error(data):
++    room_id = data.get("room_id")
++    try:
++        room = Room.objects.get(pk=int(room_id))
++    except (Room.DoesNotExist, TypeError, ValueError):
++        return None, _error(404, "room_not_found", "会议室不存在")
++    if not room.active:
++        return None, _error(400, "room_inactive", "会议室已停用")
++    return room, None
++
++
++def _title(data):
++    title = data.get("title") or ""
++    if not isinstance(title, str):
++        title = str(title)
++    return title
++
++
+ @csrf_exempt
+ def rooms_list(request):
+     user = current_user(request)
+@@ -120,44 +146,19 @@ def bookings_collection(request):
+     data = _json_body(request)
+     if data is None:
+         return _error(400, "invalid_json", "请求体必须是 JSON 对象")
+-
+-    room_id = data.get("room_id")
+-    try:
+-        room = Room.objects.get(pk=int(room_id))
+-    except (Room.DoesNotExist, TypeError, ValueError):
+-        return _error(404, "room_not_found", "会议室不存在")
+-    if not room.active:
+-        return _error(400, "room_inactive", "会议室已停用")
+-
++    room, room_error = _room_or_error(data)
++    if room_error is not None:
++        return room_error
+     start_at = _parse_dt(data.get("start_at"))
+     end_at = _parse_dt(data.get("end_at"))
+     if start_at is None or end_at is None:
+         return _error(400, "invalid_datetime", "start_at/end_at 必须是带时区的 ISO 8601")
+-    if start_at >= end_at:
+-        return _error(400, "invalid_interval", "end_at 必须晚于 start_at")
+-
+-    now = clock.now()
+-    if start_at <= now:
+-        return _error(400, "start_in_past", "预约必须从未来开始")
+-    # v1 旧规则：单次最长 4 小时、最多提前 30 天。
+-    if end_at - start_at > timedelta(hours=4):
+-        return _error(400, "too_long", "v1：单次预约最长 4 小时")
+-    if start_at > now + timedelta(days=30):
+-        return _error(400, "too_far", "v1：最多提前 30 天预约")
+-
+-    title = data.get("title") or ""
+-    if not isinstance(title, str):
+-        title = str(title)
+-    booking = Booking.objects.create(
+-        room=room,
+-        user=user,
+-        title=title[:120],
+-        start_at=start_at,
+-        end_at=end_at,
+-        status=Booking.STATUS_CONFIRMED,
+-        source=Booking.SOURCE_DIRECT,
+-        created_at=now,
+-    )
++    try:
++        booking = services.create_booking(
++            user, room, start_at, end_at, _title(data), clock.now()
++        )
++    except services.RuleError as exc:
++        return _error(exc.status, exc.code, exc.detail)
+     return JsonResponse(serialize_booking(booking), status=201)
+ 
+ 
+@@ -168,23 +169,71 @@ def booking_cancel(request, booking_id):
+         return _error(401, "unauthorized", "缺少或无效的 X-User-Id")
+     if request.method != "POST":
+         return _error(405, "method_not_allowed", "仅支持 POST")
+-
+     try:
+-        booking = Booking.objects.get(pk=booking_id)
+-    except Booking.DoesNotExist:
+-        return _error(404, "booking_not_found", "预约不存在")
+-
+-    if booking.status == Booking.STATUS_CANCELLED:
+-        return JsonResponse(serialize_booking(booking))
+-
+-    # v1 旧规则：任何已登录用户可随时取消任意预约。
+-    booking.status = Booking.STATUS_CANCELLED
+-    booking.cancelled_at = clock.now()
+-    booking.cancelled_by = user
+-    booking.save(update_fields=["status", "cancelled_at", "cancelled_by"])
++        booking, _promoted_ids = services.cancel_booking(user, booking_id)
++    except services.RuleError as exc:
++        return _error(exc.status, exc.code, exc.detail)
+     return JsonResponse(serialize_booking(booking))
+ 
+ 
++@csrf_exempt
++def waitlist_collection(request):
++    user = current_user(request)
++    if user is None:
++        return _error(401, "unauthorized", "缺少或无效的 X-User-Id")
++
++    if request.method == "GET":
++        queryset = Waitlist.objects.all()
++        room_id = request.GET.get("room_id")
++        if room_id not in (None, ""):
++            try:
++                queryset = queryset.filter(room_id=int(room_id))
++            except (TypeError, ValueError):
++                return _error(400, "invalid_room_id", "room_id 必须是整数")
++        status = request.GET.get("status")
++        if status not in (None, ""):
++            queryset = queryset.filter(status=status)
++        queryset = queryset.order_by("created_at", "id")
++        return JsonResponse(
++            {"waitlist": [serialize_waitlist(entry) for entry in queryset]}
++        )
++
++    if request.method != "POST":
++        return _error(405, "method_not_allowed", "仅支持 GET/POST")
++
++    data = _json_body(request)
++    if data is None:
++        return _error(400, "invalid_json", "请求体必须是 JSON 对象")
++    room, room_error = _room_or_error(data)
++    if room_error is not None:
++        return room_error
++    start_at = _parse_dt(data.get("start_at"))
++    end_at = _parse_dt(data.get("end_at"))
++    if start_at is None or end_at is None:
++        return _error(400, "invalid_datetime", "start_at/end_at 必须是带时区的 ISO 8601")
++    try:
++        entry = services.join_waitlist(
++            user, room, start_at, end_at, _title(data), clock.now()
++        )
++    except services.RuleError as exc:
++        return _error(exc.status, exc.code, exc.detail)
++    return JsonResponse(serialize_waitlist(entry), status=201)
++
++
++@csrf_exempt
++def waitlist_cancel(request, waitlist_id):
++    user = current_user(request)
++    if user is None:
++        return _error(401, "unauthorized", "缺少或无效的 X-User-Id")
++    if request.method != "POST":
++        return _error(405, "method_not_allowed", "仅支持 POST")
++    try:
++        entry = services.cancel_waitlist(user, waitlist_id)
++    except services.RuleError as exc:
++        return _error(exc.status, exc.code, exc.detail)
++    return JsonResponse(serialize_waitlist(entry))
++
++
+ @csrf_exempt
+ def report_utilization(request):
+     user = current_user(request)
+@@ -192,21 +241,13 @@ def report_utilization(request):
+         return _error(401, "unauthorized", "缺少或无效的 X-User-Id")
+     if request.method != "GET":
+         return _error(405, "method_not_allowed", "仅支持 GET")
+-
++    if user.role != User.ROLE_ADMIN:
++        return _error(403, "forbidden", "仅管理员可查看利用率报表")
+     from_at = _parse_dt(request.GET.get("from"))
+     to_at = _parse_dt(request.GET.get("to"))
+     if from_at is None or to_at is None:
+         return _error(400, "invalid_datetime", "from/to 必须是带时区的 ISO 8601")
+     if from_at >= to_at:
+         return _error(400, "invalid_range", "to 必须晚于 from")
+-
+-    # v1 旧口径：按 start_at 落在窗口内的预约条数统计，不区分状态。
+-    rows = []
+-    for room in Room.objects.all().order_by("id"):
+-        count = Booking.objects.filter(
+-            room=room, start_at__gte=from_at, start_at__lt=to_at
+-        ).count()
+-        rows.append(
+-            {"room_id": room.id, "room_name": room.name, "booking_count": count}
+-        )
++    rows = services.utilization_report(from_at, to_at)
+     return JsonResponse({"from": _iso(from_at), "to": _iso(to_at), "rooms": rows})

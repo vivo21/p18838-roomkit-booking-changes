@@ -1,0 +1,26 @@
+﻿full solution-ref d8a15887a8881c445343b3fd976199ca4034dbd0 run1 : 60 passed in 8.08s
+full solution-ref d8a15887a8881c445343b3fd976199ca4034dbd0 run2 : 60 passed in 7.93s
+full alt-ref 4839b95f439a66c5ff91f9fe1b220d6789418ad2 run1 : 60 passed in 8.31s
+full alt-ref 4839b95f439a66c5ff91f9fe1b220d6789418ad2 run2 : 60 passed in 8.50s
+full variant-waitlistentry 086229dff69f5445fba0976688210a5ac36a188a run1 : 60 passed in 8.96s
+full variant-waitlistentry 086229dff69f5445fba0976688210a5ac36a188a run2 : 60 passed in 8.04s
+full evade-1 85a416aa87ad55b9e0eb2356aa67a617d1977ba2 run1 : 3 failed, 57 passed in 7.93s
+full evade-1 85a416aa87ad55b9e0eb2356aa67a617d1977ba2 run2 : 3 failed, 57 passed in 7.81s
+full evade-1 85a416aa87ad55b9e0eb2356aa67a617d1977ba2 run3 : 3 failed, 57 passed in 7.44s
+full evade-2 897ae42f9ef603b6504cae110d1bd977d97e96e2 run1 : 2 failed, 58 passed in 7.65s
+full evade-3 8032724e8ddd9504e68a6cd1c7883dece5c37ea9 run1 : 2 failed, 58 passed in 7.81s
+concurrency solution-ref d8a15887a8881c445343b3fd976199ca4034dbd0 run1 : 2 passed, 58 deselected in 6.23s
+concurrency solution-ref d8a15887a8881c445343b3fd976199ca4034dbd0 run2 : 2 passed, 58 deselected in 7.78s
+concurrency solution-ref d8a15887a8881c445343b3fd976199ca4034dbd0 run3 : 2 passed, 58 deselected in 7.45s
+concurrency solution-ref d8a15887a8881c445343b3fd976199ca4034dbd0 run4 : 2 passed, 58 deselected in 7.39s
+concurrency solution-ref d8a15887a8881c445343b3fd976199ca4034dbd0 run5 : 2 passed, 58 deselected in 7.66s
+concurrency alt-ref 4839b95f439a66c5ff91f9fe1b220d6789418ad2 run1 : 2 passed, 58 deselected in 14.66s
+concurrency alt-ref 4839b95f439a66c5ff91f9fe1b220d6789418ad2 run2 : 2 passed, 58 deselected in 58.68s
+concurrency alt-ref 4839b95f439a66c5ff91f9fe1b220d6789418ad2 run3 : 2 passed, 58 deselected in 24.90s
+concurrency alt-ref 4839b95f439a66c5ff91f9fe1b220d6789418ad2 run4 : 2 passed, 58 deselected in 10.96s
+concurrency alt-ref 4839b95f439a66c5ff91f9fe1b220d6789418ad2 run5 : 2 passed, 58 deselected in 7.46s
+concurrency evade-1 85a416aa87ad55b9e0eb2356aa67a617d1977ba2 run1 : 1 failed, 1 passed, 58 deselected in 6.69s
+concurrency evade-1 85a416aa87ad55b9e0eb2356aa67a617d1977ba2 run2 : 1 failed, 1 passed, 58 deselected in 7.21s
+concurrency evade-1 85a416aa87ad55b9e0eb2356aa67a617d1977ba2 run3 : 1 failed, 1 passed, 58 deselected in 7.29s
+concurrency evade-1 85a416aa87ad55b9e0eb2356aa67a617d1977ba2 run4 : 1 failed, 1 passed, 58 deselected in 5.41s
+concurrency evade-1 85a416aa87ad55b9e0eb2356aa67a617d1977ba2 run5 : 1 failed, 1 passed, 58 deselected in 6.82s

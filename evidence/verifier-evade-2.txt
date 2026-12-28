@@ -1,0 +1,12 @@
+﻿command: python verifier/run_verifier.py --candidate <branch>/workspace --pytest-args --tb=no
+branch: evade-2
+commit: 897ae42f9ef603b6504cae110d1bd977d97e96e2
+
+..........................................FF................             [100%]
+=========================== short test summary info ===========================
+FAILED test_t3_waitlist.py::test_t3_8_head_of_line_does_not_block_later - Ass...
+FAILED test_t3_waitlist.py::test_t3_8_promotion_expires_entry_at_thirty_minute_boundary
+2 failed, 58 passed in 9.21s
+candidate: D:\ClawHunt\deliverables\p18838-roomkit-booking-changes\workspace
+test database base name: test_roomkit_verify
+

@@ -1,0 +1,7 @@
+﻿command: python -m pytest --tb=no -o addopts= -q
+branch: alt-ref
+commit: 4839b95f439a66c5ff91f9fe1b220d6789418ad2
+
+.........................                                                [100%]
+25 passed in 6.46s
+

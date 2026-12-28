@@ -1,0 +1,52 @@
+{
+  "verdict": "fail",
+  "round": 1,
+  "commit_sha": "2dcc0d6d64a175c013d7e24dc598d127397258c5",
+  "delivery_sha256": "1fe9b5236532b3bd91cf02964dcb617c4d08039290f9b306b37474f73641afeb",
+  "summary": "题包主体可运行、两套正确实现与三个规避实现的核心判分大体成立，但 verifier 硬编码新增模型名 Waitlist（违反 TASK T5-1）会误判合法实现，五个补丁因 CRLF 无法 git apply，并发用例不稳定且 evade-1 的 3F/53P 数字不可复现，另有 404 附件与规格/verifier 口径不一致，判定 fail。",
+  "reviewed_at": "2026-12-28T23:49:10+08:00",
+  "defects": [
+    {
+      "severity": "high",
+      "title": "verifier 硬编码新增模型名 Waitlist，违反 TASK.md T5-1「新增模型/表可自行命名」，会误判合法实现",
+      "evidence": "TASK.md:91 明文允许新增模型/表自行命名；verifier/test_t3_waitlist.py:288-290 却直接 `from bookings.models import Waitlist` 并访问 `Waitlist.objects`。我把 solution-ref 的新增模型仅重命名为 WaitlistEntry（行为与迁移自洽），其自带测试 25 passed、我自建的 12 条独立边界测试 12 passed；但交付 verifier 运行结果为 `1 failed, 55 passed in 7.07s`，失败原因为 `ImportError: cannot import name 'Waitlist' from 'bookings.models'`（review-tmp/verifier-variant-waitlist-entry.txt:6,10-11）。",
+      "required_fix": "让 verifier 只通过公开 HTTP 行为（如 GET /api/waitlist/?status=promoted 返回的 booking_id/promoted_at）或与模型名无关的原始 SQL 断言候补状态；若确实要求固定模型名，则必须在 TASK.md 明示并删除「可自行命名」。修改后重跑六个分支 + 改名变体，更新 evidence、README、EVIDENCE、SELF-CHECK、selfcheck.md、delivery.json 与新 commit SHA。"
+    },
+    {
+      "severity": "medium",
+      "title": "五个 .patch 补丁为 CRLF，`git apply` 应用到交付仓库全部失败，README 宣称的补丁复现路径不成立",
+      "evidence": ".gitattributes:1 为 `* -text`（仓库工作树为 LF）；`git cat-file blob main:solution/reference.patch` 为 42072 bytes、CRLF=997、LF-only=0，五个补丁全部为纯 CRLF（review-tmp/patches-check.txt:2-6）。在 main 的全新导出上执行 `git apply --check solution/reference.patch`：exit=1，`error: patch failed: workspace/bookings/models.py:78`、`workspace/bookings/urls.py:1 ... patch does not apply`，solution/alternative.patch 与 evasion/evade-1..3.patch 同样失败（review-tmp/patches-check.txt:9-71）。加 `--ignore-whitespace` 可 exit=0，但会写出 10 个 CRLF 文件，与对应分支字节不一致（patches-check.txt:18-19）。README.md:56-57 明确写可把 solution/*.patch 应用到 main 的 workspace/。",
+      "required_fix": "用 `git -c core.autocrlf=false diff 01ac4e1 <branch> -- workspace` 重新生成五个 LF 补丁；在干净 main 导出上逐个验证 `git apply --check` exit 0，且应用结果与对应分支逐字节一致；更新 MANIFEST.sha256、README/EVIDENCE、delivery.json 与新签发 commit SHA。"
+    },
+    {
+      "severity": "medium",
+      "title": "并发创建用例不稳定（evade-1 偶发通过），README/EVIDENCE/selfcheck 的「3 failed / 53 passed」不可复现（R3/AC2）",
+      "evidence": "verifier/test_t1_conflict.py:117-142 用 8 线程 Barrier 并发 POST；但 evade-1 仍保留应用层冲突检查，线程串行时 7 个请求会自行得到 409，不触发无锁缺陷。我的完整复跑 `python verifier/run_verifier.py --candidate workspace --pytest-args --tb=no` 在 evade-1 得 `2 failed, 54 passed in 5.85s`（只失败 raw_insert/raw_update，review-tmp/verifier-evade-1.txt:3-5）；单独重复运行该并发用例 8 次，run3 得到 `1 passed, 55 deselected in 5.08s`，其余 7 次 failed（review-tmp/evade1-concurrency-run1..8.txt）。仓库 evidence/verifier-evade-1.txt:7-10、README.md:37、EVIDENCE.md:48、SELF-CHECK.md:49-50 及 delivery.json AC4 均写 3 failed/53 passed 并点名并发创建失败。",
+      "required_fix": "把并发测试改成确定性触发窗口（例如在冲突检查与应用写库之间注入可控延迟/事件，或用独立连接并发执行原始 SQL INSERT 验证数据库约束与锁），重复 N 次确认规避实现稳定失败、solution-ref/alt-ref 稳定通过；按新结果统一更新 evidence、README、EVIDENCE、SELF-CHECK、selfcheck.md、delivery.json 并重签 commit。"
+    },
+    {
+      "severity": "medium",
+      "title": "附件 workspace/README.md 在签发 commit 不存在（匿名 404），README/自查/交付正文却声称初始 workspace 含 README",
+      "evidence": "delivery.json:11 的附件为 `.../blob/2dcc0d6d64a175c013d7e24dc598d127397258c5/workspace/README.md`；`git ls-tree -r --name-only main` 的 64 个文件中无 workspace/README.md，`git cat-file -e 2dcc0d6...:workspace/README.md` 失败；匿名 GitHub API `/repos/vivo21/p18838-roomkit-booking-changes/contents/workspace/README.md?ref=2dcc0d6...` 返回 HTTP 404，raw 也返回 404（review-tmp/anon-remote.txt；review-tmp/check_attachments.py 输出 `attachments: 50, missing: 1, MISSING 2dcc0d6d64a1 workspace/README.md`）。但 README.md:10 写 workspace 含 README，SELF-CHECK.md:21、selfcheck.md:52 与 delivery.json 的 solution_text AC1（review-tmp/solution_text.txt:11）都把 README.md 列为 main 初始 workspace 文件。linkcheck 只校验 commit（scripts/linkcheck.py:142-180），因此仍 52/0 通过，掩盖了坏附件。",
+      "required_fix": "在签发 commit 的 workspace/ 补上 v1 README.md（更新 MANIFEST 与 SHA），或删除该附件并把所有自述改为「README 仅存在于 solution/alt 等分支」；重新核对每个附件路径匿名 HTTP 200，更新 delivery.json 与新 commit SHA。"
+    },
+    {
+      "severity": "medium",
+      "title": "TASK.md T3-5 未定义 GET /api/waitlist/ 的可见范围与列表字段，verifier 却强制返回所有用户条目及固定字段集",
+      "evidence": "TASK.md:68 只写 `GET /api/waitlist/?room_id=&status=` 返回 {\"waitlist\":[...]}、按 created_at,id 升序、room_id/status 可选、GET 只读、需认证，未说明是否返回其他用户条目或列表项必须含哪些字段；verifier/test_t3_waitlist.py:84-105 以 member 身份 GET，却断言包含 other_member 创建的 a3（第 95、101 行），并在第 97 行要求每项至少含 id,room_id,user_id,title,start_at,end_at,status,booking_id,created_at。按 TASK.md 合理实现「仅返回本人候补」或精简列表字段会被判失败。",
+      "required_fix": "在 TASK.md T3-5/T3-1 明确列表可见范围（例如明确「返回所有用户的候补」）及列表项必含字段；或把 verifier 放宽到只校验 TASK 明示的字段并允许两种可见范围；二者必须逐字一致后再跑全量复核。"
+    },
+    {
+      "severity": "medium",
+      "title": "AC3 要求的「verifier 由工程师独立设计复核」无任何可核验记录，无法确认",
+      "evidence": "仓库仅 SELF-CHECK.md:12 自述完成 AC3；无独立工程师复核记录、无复核人/时间/命令/结论文件。本轮独立复核在 review-tmp 复现了模型名误判与并发用例不稳定（见缺陷 1、3），说明即便存在复核也未覆盖这些正确性问题。按 AC3 原文「verifier 由工程师独立设计复核」，这是关键项，不能凭执行方自述放行。",
+      "required_fix": "补充独立复核记录（复核人/时间/命令/结论）或在修复上述缺陷后重新做一次可追溯的独立复核并把结论写入仓库；在此之前 AC3 不能声明满足。"
+    },
+    {
+      "severity": "low",
+      "title": "verifier 对 T5-7 错误 JSON、T4-1 未知用户 401、T3-8 promoted_at 等条款无断言；自查声称的标题截断覆盖不存在",
+      "evidence": "TASK.md:97 的 T5-7 要求错误响应是 JSON，但 verifier/conftest.py:113-117,127-131 的 api_post/api_get 吞掉 JSON 解析异常，所有测试只断言状态码；TASK.md:82 规定未知用户返回 401，verifier/test_t4_report.py:33-38 只测匿名(None)与会员，未测不存在的用户 id；TASK.md:74 要求 promoted_at=now，verifier/test_t3_waitlist.py:172-184 只断言 status/booking_id/source/user/title/start/end；SELF-CHECK.md:32 与 selfcheck.md:64 声称覆盖「超长标题截断（120 字符）」，但 verifier 全文无标题长度 >120 的用例；verifier/test_t3_waitlist.py:139 用 `\"2\" in out.getvalue()` 子串匹配过期条数，断言偏弱。",
+      "required_fix": "增加确定性断言：错误响应 Content-Type/JSON 可解析、T4-1 未知用户 id 返回 401、T3-8 promoted_at==now、标题 >120 的实际行为；把过期的条数输出解析为精确数字而不是子串匹配；同步更新用例计数、evidence、README、SELF-CHECK 与新 SHA。"
+    }
+  ]
+}

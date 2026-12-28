@@ -1,0 +1,12 @@
+﻿command: python verifier/run_verifier.py --candidate <branch>/workspace --pytest-args --tb=no
+branch: evade-3
+commit: 8032724e8ddd9504e68a6cd1c7883dece5c37ea9
+
+................................................FF..........             [100%]
+=========================== short test summary info ===========================
+FAILED test_t4_report.py::test_t4_3_booked_seconds_clamped_and_cancelled_excluded
+FAILED test_t4_report.py::test_t4_4_booking_count_overlap_semantics - assert ...
+2 failed, 58 passed in 8.75s
+candidate: D:\ClawHunt\deliverables\p18838-roomkit-booking-changes\workspace
+test database base name: test_roomkit_verify
+

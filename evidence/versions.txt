@@ -1,0 +1,8 @@
+python 3.10.11
+django 5.1.15
+psycopg 3.3.11
+pytest 9.2.0
+pytest-django 4.11.1
+PostgreSQL 17.6 (x86_64-windows)
+service: PostgreSQL on 127.0.0.1:5433 (task-local databases roomkit, roomkit3_base/ref/alt/variant; verifier test database test_roomkit_verify)
+OS: Windows

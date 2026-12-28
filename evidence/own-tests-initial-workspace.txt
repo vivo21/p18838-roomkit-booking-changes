@@ -1,0 +1,7 @@
+﻿command: python -m pytest --tb=no -o addopts= -q
+branch: base-clean
+commit: 24c1fc152b5590716f81e6b5836858894fa5a787
+
+.................                                                        [100%]
+17 passed in 4.54s
+

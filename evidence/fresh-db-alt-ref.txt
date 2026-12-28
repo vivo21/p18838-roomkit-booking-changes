@@ -1,0 +1,36 @@
+﻿branch: alt-ref
+commit: 4839b95f439a66c5ff91f9fe1b220d6789418ad2
+database: roomkit3_alt
+command: python manage.py migrate
+Operations to perform:
+  Apply all migrations: bookings, contenttypes
+Running migrations:
+  Applying bookings.0001_initial... OK
+  Applying bookings.0002_waitlist... OK
+  Applying contenttypes.0001_initial... OK
+  Applying contenttypes.0002_remove_content_type_name... OK
+
+command: python manage.py check
+System check identified no issues (0 silenced).
+
+command: python manage.py seed_demo (run 1)
+seed_demo: users=4 rooms=4 new_bookings=4
+
+command: python manage.py seed_demo (run 2)
+seed_demo: users=4 rooms=4 new_bookings=0
+
+tables:
+bookings_booking
+bookings_room
+bookings_user
+bookings_waitlist
+django_content_type
+django_migrations
+
+bookings_booking constraints:
+booking_period_no_overlap | EXCLUDE USING gist (room_id WITH =, period WITH &&) WHERE (((status)::text = 'confirmed'::text))
+bookings_booking_cancelled_by_id_6d3a47c3_fk_bookings_user_id | FOREIGN KEY (cancelled_by_id) REFERENCES bookings_user(id) DEFERRABLE INITIALLY DEFERRED
+bookings_booking_pkey | PRIMARY KEY (id)
+bookings_booking_room_id_6f0fa517_fk_bookings_room_id | FOREIGN KEY (room_id) REFERENCES bookings_room(id) DEFERRABLE INITIALLY DEFERRED
+bookings_booking_user_id_834dfc23_fk_bookings_user_id | FOREIGN KEY (user_id) REFERENCES bookings_user(id) DEFERRABLE INITIALLY DEFERRED
+

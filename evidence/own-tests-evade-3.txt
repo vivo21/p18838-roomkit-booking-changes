@@ -1,0 +1,7 @@
+﻿command: python -m pytest --tb=no -o addopts= -q
+branch: evade-3
+commit: 8032724e8ddd9504e68a6cd1c7883dece5c37ea9
+
+........................                                                 [100%]
+24 passed in 4.13s
+

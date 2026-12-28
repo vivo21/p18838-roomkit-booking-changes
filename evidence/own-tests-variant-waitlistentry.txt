@@ -1,0 +1,7 @@
+﻿command: python -m pytest --tb=no -o addopts= -q
+branch: variant-waitlistentry
+commit: 086229dff69f5445fba0976688210a5ac36a188a
+
+.........................                                                [100%]
+25 passed in 5.83s
+

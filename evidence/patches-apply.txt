@@ -1,0 +1,13 @@
+== regenerate patches (LF) ==
+solution/reference.patch: bytes=43520 crlf=0
+solution/alternative.patch: bytes=48349 crlf=0
+evasion/evade-1.patch: bytes=43212 crlf=0
+evasion/evade-2.patch: bytes=42596 crlf=0
+evasion/evade-3.patch: bytes=42582 crlf=0
+== git apply --check / apply / byte compare ==
+solution/reference.patch -> solution-ref: git apply --check exit=0; apply exit=0; applied_tree_equal_to_branch=True; stderr=
+solution/alternative.patch -> alt-ref: git apply --check exit=0; apply exit=0; applied_tree_equal_to_branch=True; stderr=
+evasion/evade-1.patch -> evade-1: git apply --check exit=0; apply exit=0; applied_tree_equal_to_branch=True; stderr=
+evasion/evade-2.patch -> evade-2: git apply --check exit=0; apply exit=0; applied_tree_equal_to_branch=True; stderr=
+evasion/evade-3.patch -> evade-3: git apply --check exit=0; apply exit=0; applied_tree_equal_to_branch=True; stderr=
+ALL_OK=True
