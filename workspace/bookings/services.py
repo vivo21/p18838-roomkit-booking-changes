@@ -9,7 +9,7 @@ from datetime import timedelta
 from django.db import IntegrityError, connection, transaction
 
 from . import clock
-from .models import Booking, Room, User, Waitlist
+from .models import Booking, Room, User, WaitlistEntry
 
 MAX_MEMBER_DURATION = timedelta(hours=2)
 MAX_ADVANCE = timedelta(days=14)
@@ -95,22 +95,22 @@ def join_waitlist(user, room, start_at, end_at, title, now):
     check_time_rules(user, start_at, end_at, now)
     with transaction.atomic():
         lock_room(room.id)
-        duplicate = Waitlist.objects.filter(
+        duplicate = WaitlistEntry.objects.filter(
             room_id=room.id,
             user=user,
-            status=Waitlist.STATUS_ACTIVE,
+            status=WaitlistEntry.STATUS_ACTIVE,
             start_at__lt=end_at,
             end_at__gt=start_at,
         ).exists()
         if duplicate:
             raise Conflict("同一用户已有重叠的候补")
-        entry = Waitlist.objects.create(
+        entry = WaitlistEntry.objects.create(
             room=room,
             user=user,
             title=(title or "")[:120],
             start_at=start_at,
             end_at=end_at,
-            status=Waitlist.STATUS_ACTIVE,
+            status=WaitlistEntry.STATUS_ACTIVE,
             created_at=now,
         )
     return entry
@@ -120,13 +120,13 @@ def promote_waitlist_locked(room_id, now):
     """调用方必须已持有该会议室的事务级锁与事务。按 created_at, id 升序转正。"""
     promoted_ids = []
     entries = list(
-        Waitlist.objects.select_for_update()
-        .filter(room_id=room_id, status=Waitlist.STATUS_ACTIVE)
+        WaitlistEntry.objects.select_for_update()
+        .filter(room_id=room_id, status=WaitlistEntry.STATUS_ACTIVE)
         .order_by("created_at", "id")
     )
     for entry in entries:
         if entry.start_at - now <= WAITLIST_EXPIRY_CUTOFF:
-            entry.status = Waitlist.STATUS_EXPIRED
+            entry.status = WaitlistEntry.STATUS_EXPIRED
             entry.save(update_fields=["status"])
             continue
         if has_conflict(room_id, entry.start_at, entry.end_at):
@@ -141,7 +141,7 @@ def promote_waitlist_locked(room_id, now):
             source=Booking.SOURCE_WAITLIST,
             created_at=now,
         )
-        entry.status = Waitlist.STATUS_PROMOTED
+        entry.status = WaitlistEntry.STATUS_PROMOTED
         entry.booking = booking
         entry.promoted_at = now
         entry.save(update_fields=["status", "booking", "promoted_at"])
@@ -178,18 +178,18 @@ def cancel_booking(actor, booking_id):
 
 def cancel_waitlist(actor, entry_id):
     now = clock.now()
-    existing = Waitlist.objects.filter(pk=entry_id).only("room_id").first()
+    existing = WaitlistEntry.objects.filter(pk=entry_id).only("room_id").first()
     if existing is None:
         raise RuleError(404, "waitlist_not_found", "候补不存在")
     room_id = existing.room_id
     with transaction.atomic():
         lock_room(room_id)
-        entry = Waitlist.objects.select_for_update().get(pk=entry_id)
+        entry = WaitlistEntry.objects.select_for_update().get(pk=entry_id)
         if actor.role != User.ROLE_ADMIN and entry.user_id != actor.id:
             raise RuleError(403, "forbidden", "只有所有者或管理员可以取消候补")
-        if entry.status != Waitlist.STATUS_ACTIVE:
+        if entry.status != WaitlistEntry.STATUS_ACTIVE:
             raise RuleError(409, "not_active", "只有等待中的候补可以取消")
-        entry.status = Waitlist.STATUS_CANCELLED
+        entry.status = WaitlistEntry.STATUS_CANCELLED
         entry.cancelled_at = now
         entry.save(update_fields=["status", "cancelled_at"])
     return entry
@@ -199,7 +199,7 @@ def expire_waitlist(now=None):
     now = now or clock.now()
     threshold = now + WAITLIST_EXPIRY_CUTOFF
     room_ids = list(
-        Waitlist.objects.filter(status=Waitlist.STATUS_ACTIVE, start_at__lte=threshold)
+        WaitlistEntry.objects.filter(status=WaitlistEntry.STATUS_ACTIVE, start_at__lte=threshold)
         .values_list("room_id", flat=True)
         .distinct()
         .order_by("room_id")
@@ -209,14 +209,14 @@ def expire_waitlist(now=None):
         with transaction.atomic():
             lock_room(room_id)
             entries = list(
-                Waitlist.objects.select_for_update().filter(
+                WaitlistEntry.objects.select_for_update().filter(
                     room_id=room_id,
-                    status=Waitlist.STATUS_ACTIVE,
+                    status=WaitlistEntry.STATUS_ACTIVE,
                     start_at__lte=threshold,
                 )
             )
             for entry in entries:
-                entry.status = Waitlist.STATUS_EXPIRED
+                entry.status = WaitlistEntry.STATUS_EXPIRED
                 entry.save(update_fields=["status"])
                 expired += 1
     return expired

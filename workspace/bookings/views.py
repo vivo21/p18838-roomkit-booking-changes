@@ -7,7 +7,7 @@ from django.utils.dateparse import parse_datetime
 from django.views.decorators.csrf import csrf_exempt
 
 from . import clock, services
-from .models import Booking, Room, User, Waitlist
+from .models import Booking, Room, User, WaitlistEntry
 
 
 def _error(status, code, detail=""):
@@ -183,7 +183,7 @@ def waitlist_collection(request):
         return _error(401, "unauthorized", "缺少或无效的 X-User-Id")
 
     if request.method == "GET":
-        queryset = Waitlist.objects.all()
+        queryset = WaitlistEntry.objects.all()
         room_id = request.GET.get("room_id")
         if room_id not in (None, ""):
             try:

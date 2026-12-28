@@ -80,7 +80,7 @@ class Booking(models.Model):
         return f"{self.room_id}:{self.start_at}-{self.end_at}:{self.status}"
 
 
-class Waitlist(models.Model):
+class WaitlistEntry(models.Model):
     """候补队列条目（T3）。"""
 
     STATUS_ACTIVE = "active"

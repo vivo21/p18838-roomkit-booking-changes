@@ -1,4 +1,7 @@
-# RoomKit v2 · 会议室预约系统（参考解）
+# RoomKit v2 · 会议室预约系统（参考解变体：新增模型改名为 WaitlistEntry）
+
+> 本分支与 `solution-ref` 行为完全相同，仅把新增模型/表从 `Waitlist`/`bookings_waitlist` 改名为
+> `WaitlistEntry`/`bookings_waitlistentry`，用于验证 verifier 不依赖候选新增模型的命名（TASK T5-1）。
 
 Django 5.1 + PostgreSQL 的会议室预约后端，已按变更单完成 T1–T5：
 
@@ -10,10 +13,10 @@ Django 5.1 + PostgreSQL 的会议室预约后端，已按变更单完成 T1–T5
 
 相对 v1 的修改文件：
 
-- `bookings/models.py`（新增 `Waitlist`）
+- `bookings/models.py`（新增 `WaitlistEntry`）
 - `bookings/services.py`（新增业务规则与并发控制）
 - `bookings/views.py`、`bookings/urls.py`（新增候补端点、报表口径/权限）
-- `bookings/migrations/0002_waitlist.py`（新增 `Waitlist` + `booking_no_overlap_confirmed` 排他约束）
+- `bookings/migrations/0002_waitlist.py`（新增 `WaitlistEntry` + `booking_no_overlap_confirmed` 排他约束）
 - `bookings/management/commands/expire_waitlist.py`（新增命令）
 - `bookings/tests/test_baseline.py`（旧规则用例更新为新期望）、`bookings/tests/test_changes.py`（新增）
 

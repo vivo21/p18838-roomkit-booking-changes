@@ -7,7 +7,7 @@ import pytest
 from django.core.management import call_command
 from django.test import Client
 
-from bookings.models import Booking, Room, User, Waitlist
+from bookings.models import Booking, Room, User, WaitlistEntry
 
 BASE_NOW = datetime(2027, 3, 10, 8, 0, tzinfo=timezone.utc)
 
@@ -139,11 +139,11 @@ def test_expire_waitlist_command(client, member, other_member, room, monkeypatch
     out = StringIO()
     call_command("expire_waitlist", stdout=out)
     assert "1" in out.getvalue()
-    assert Waitlist.objects.get(pk=early.json()["id"]).status == "expired"
-    assert Waitlist.objects.get(pk=steady.json()["id"]).status == "active"
+    assert WaitlistEntry.objects.get(pk=early.json()["id"]).status == "expired"
+    assert WaitlistEntry.objects.get(pk=steady.json()["id"]).status == "active"
     monkeypatch.setenv("BOOKROOM_NOW", iso(rel(minutes=2)))
     call_command("expire_waitlist", stdout=StringIO())
-    assert Waitlist.objects.get(pk=steady.json()["id"]).status == "expired"
+    assert WaitlistEntry.objects.get(pk=steady.json()["id"]).status == "expired"
 
 
 def test_report_admin_only_and_intersection_seconds(client, member, admin, room, monkeypatch):
