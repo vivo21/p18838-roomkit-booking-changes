@@ -78,3 +78,52 @@ class Booking(models.Model):
 
     def __str__(self):
         return f"{self.room_id}:{self.start_at}-{self.end_at}:{self.status}"
+
+
+class Waitlist(models.Model):
+    """候补队列条目（T3）。"""
+
+    STATUS_ACTIVE = "active"
+    STATUS_PROMOTED = "promoted"
+    STATUS_CANCELLED = "cancelled"
+    STATUS_EXPIRED = "expired"
+    STATUS_CHOICES = [
+        (STATUS_ACTIVE, "等待中"),
+        (STATUS_PROMOTED, "已转正"),
+        (STATUS_CANCELLED, "已取消"),
+        (STATUS_EXPIRED, "已过期"),
+    ]
+
+    room = models.ForeignKey(
+        Room, on_delete=models.CASCADE, related_name="waitlist_entries"
+    )
+    user = models.ForeignKey(
+        User, on_delete=models.CASCADE, related_name="waitlist_entries"
+    )
+    title = models.CharField(max_length=120, blank=True, default="")
+    start_at = models.DateTimeField()
+    end_at = models.DateTimeField()
+    status = models.CharField(
+        max_length=16, choices=STATUS_CHOICES, default=STATUS_ACTIVE, db_index=True
+    )
+    booking = models.OneToOneField(
+        Booking,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="waitlist_entry",
+    )
+    created_at = models.DateTimeField(default=timezone.now)
+    promoted_at = models.DateTimeField(null=True, blank=True)
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+        indexes = [
+            models.Index(
+                fields=["room", "status"], name="waitlist_room_status_idx"
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.room_id}:{self.start_at}-{self.end_at}:{self.status}"
