@@ -1,8 +1,7 @@
-"""RoomKit v1 既有测试。
+"""RoomKit v2 既有测试（原 v1 回归用例已随 T2/T4 变更更新）。
 
-这些用例描述变更前已经上线、且运维要求保留的行为（回归基线）。
-标注了 “old_rule” 的用例绑定 v1 旧规则；变更单落地后，它们需要随需求更新，
-其余回归用例必须继续通过。
+保留的用例描述运维要求必须继续成立的稳定行为；与旧规则绑定的用例已按
+最终口径更新期望值（2 小时、14 天、非所有者 403、报表按 confirmed 交集时长）。
 """
 import json
 from datetime import datetime, timedelta, timezone
@@ -151,16 +150,16 @@ def test_create_booking_inactive_room(client, member):
     assert post(client, "/api/bookings/", payload, member).status_code == 400
 
 
-def test_old_rule_duration_three_hours_allowed(client, member, room):
+def test_member_duration_over_two_hours_rejected(client, member, room):
     payload = {
         "room_id": room.id,
         "start_at": iso(BASE_NOW + timedelta(hours=2)),
         "end_at": iso(BASE_NOW + timedelta(hours=5)),
     }
-    assert post(client, "/api/bookings/", payload, member).status_code == 201
+    assert post(client, "/api/bookings/", payload, member).status_code == 400
 
 
-def test_old_rule_duration_over_four_hours_rejected(client, member, room):
+def test_member_duration_far_over_limit_rejected(client, member, room):
     payload = {
         "room_id": room.id,
         "start_at": iso(BASE_NOW + timedelta(hours=2)),
@@ -169,17 +168,17 @@ def test_old_rule_duration_over_four_hours_rejected(client, member, room):
     assert post(client, "/api/bookings/", payload, member).status_code == 400
 
 
-def test_old_rule_advance_twenty_days_allowed(client, member, room):
+def test_member_advance_over_fourteen_days_rejected(client, member, room):
     start = BASE_NOW + timedelta(days=20)
     payload = {
         "room_id": room.id,
         "start_at": iso(start),
         "end_at": iso(start + timedelta(hours=1)),
     }
-    assert post(client, "/api/bookings/", payload, member).status_code == 201
+    assert post(client, "/api/bookings/", payload, member).status_code == 400
 
 
-def test_old_rule_advance_over_thirty_days_rejected(client, member, room):
+def test_member_advance_far_over_limit_rejected(client, member, room):
     start = BASE_NOW + timedelta(days=30, hours=1)
     payload = {
         "room_id": room.id,
@@ -219,12 +218,12 @@ def test_cancel_idempotent(client, member, room):
     assert post(client, f"/api/bookings/{booking.id}/cancel/", {}, member).status_code == 200
 
 
-def test_old_rule_any_user_can_cancel(client, member, other_member, room):
+def test_non_owner_member_cancel_forbidden(client, member, other_member, room):
     booking = make_booking(member, room, start_offset_hours=5)
     response = post(client, f"/api/bookings/{booking.id}/cancel/", {}, other_member)
-    assert response.status_code == 200
+    assert response.status_code == 403
     booking.refresh_from_db()
-    assert booking.status == "cancelled"
+    assert booking.status == "confirmed"
 
 
 def test_admin_can_cancel(client, member, admin, room):
@@ -235,15 +234,18 @@ def test_admin_can_cancel(client, member, admin, room):
     assert booking.status == "cancelled"
 
 
-def test_old_report_counts_bookings(client, member, room):
+def test_report_counts_confirmed_overlap_seconds(client, member, admin, room):
     make_booking(member, room, start_offset_hours=2)
     make_booking(member, room, start_offset_hours=8, status="cancelled")
     params = "from=%s&to=%s" % (
         iso(BASE_NOW).replace(":", "%3A").replace("+", "%2B"),
         iso(BASE_NOW + timedelta(days=1)).replace(":", "%3A").replace("+", "%2B"),
     )
-    response = get(client, "/api/reports/utilization/?" + params, member)
+    response = get(client, "/api/reports/utilization/?" + params, admin)
     assert response.status_code == 200
     rows = response.json()["rooms"]
     assert rows[0]["room_id"] == room.id
     assert rows[0]["booking_count"] == 2
+    assert rows[0]["window_seconds"] == 86400
+    assert rows[0]["booked_seconds"] == 7200
+    assert abs(rows[0]["utilization"] - 7200 / 86400) < 1e-9
